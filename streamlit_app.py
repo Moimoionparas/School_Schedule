@@ -1,192 +1,148 @@
-# streamlit_schedule_maker.py
 import streamlit as st
-import json
-import pandas as pd
-from datetime import datetime
+import sqlite3
+import bcrypt
+from datetime import time
 
-# --------------------- Data models ---------------------
-class Teacher:
-    def __init__(self, name, notes=''):
-        self.name = name
-        self.notes = notes
+DB_NAME = "users.db"
 
-    def to_dict(self):
-        return {"name": self.name, "notes": self.notes}
+def luo_tietokanta():
+    conn = sqlite3.connect(DB_NAME)
+    c = conn.cursor()
+    c.execute('''
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT UNIQUE NOT NULL,
+            password_hash BLOB NOT NULL
+        )
+    ''')
+    conn.commit()
+    conn.close()
 
-    @staticmethod
-    def from_dict(d):
-        return Teacher(d['name'], d.get('notes',''))
+def lisaa_käyttäjä(username, password):
+    conn = sqlite3.connect(DB_NAME)
+    c = conn.cursor()
+    password_hash = bcrypt.hashpw(password.encode(), bcrypt.gensalt())
+    try:
+        c.execute("INSERT INTO users (username, password_hash) VALUES (?, ?)", (username, password_hash))
+        conn.commit()
+    except sqlite3.IntegrityError:
+        st.error("Käyttäjätunnus on jo olemassa!")
+    conn.close()
 
-class ClassGroup:
-    def __init__(self, name):
-        self.name = name
+def tarkista_kirjautuminen(username, password):
+    conn = sqlite3.connect(DB_NAME)
+    c = conn.cursor()
+    c.execute("SELECT password_hash FROM users WHERE username = ?", (username,))
+    row = c.fetchone()
+    conn.close()
+    if row:
+        password_hash = row[0]
+        return bcrypt.checkpw(password.encode(), password_hash)
+    return False
 
-    def to_dict(self):
-        return {"name": self.name}
+# Lukujärjestys oletusdata
+DEFAULT_TIMETABLE = {
+    "Maanantai": [],
+    "Tiistai": [],
+    "Keskiviikko": [],
+    "Torstai": [],
+    "Perjantai": []
+}
 
-    @staticmethod
-    def from_dict(d):
-        return ClassGroup(d['name'])
+def kirjautuminen():
+    st.title("Kirjaudu sisään")
 
-class Period:
-    def __init__(self, label, start_time, end_time, is_break=False):
-        self.label = label
-        self.start_time = start_time
-        self.end_time = end_time
-        self.is_break = is_break
+    valinta = st.radio("Valitse", ["Kirjaudu sisään", "Rekisteröidy"])
 
-    def to_dict(self):
-        return {"label": self.label, "start": self.start_time, "end": self.end_time, "is_break": self.is_break}
+    if valinta == "Rekisteröidy":
+        uusi_käyttäjä = st.text_input("Uusi käyttäjätunnus")
+        uusi_salasana = st.text_input("Uusi salasana", type="password")
+        uusi_salasana2 = st.text_input("Toista salasana", type="password")
+        if st.button("Rekisteröidy"):
+            if uusi_salasana != uusi_salasana2:
+                st.error("Salasanat eivät täsmää")
+            elif len(uusi_salasana) < 4:
+                st.error("Salasana liian lyhyt")
+            elif uusi_käyttäjä.strip() == "":
+                st.error("Käyttäjätunnus ei voi olla tyhjä")
+            else:
+                lisaa_käyttäjä(uusi_käyttäjä.strip(), uusi_salasana)
+                st.success("Rekisteröityminen onnistui! Kirjaudu sisään.")
+    else:
+        käyttäjä = st.text_input("Käyttäjätunnus")
+        salasana = st.text_input("Salasana", type="password")
+        if st.button("Kirjaudu"):
+            if tarkista_kirjautuminen(käyttäjä, salasana):
+                st.session_state['kirjautunut'] = True
+                st.session_state['käyttäjä'] = käyttäjä
+                st.success(f"Tervetuloa, {käyttäjä}!")
+                st.experimental_rerun()
+            else:
+                st.error("Virheellinen käyttäjätunnus tai salasana")
 
-    @staticmethod
-    def from_dict(d):
-        return Period(d['label'], d['start'], d['end'], d.get('is_break', False))
+def tuntien_lisays(timetable):
+    st.header("Lisää tunti lukujärjestykseen")
+    päivä = st.selectbox("Valitse viikonpäivä", list(timetable.keys()))
+    aine = st.text_input("Aine")
+    luokka = st.text_input("Luokan numero")
+    opettaja = st.text_input("Opettajan nimi")
+    alku = st.time_input("Tunnin alku", time(8, 0))
+    loppu = st.time_input("Tunnin loppu", time(8, 45))
+    välitunti = st.checkbox("Välitunti?")
 
-class ScheduleProject:
-    def __init__(self):
-        self.teachers = []
-        self.class_groups = []
-        self.periods = []
-        self.timetable = {}
-
-    def to_dict(self):
-        return {
-            'teachers': [t.to_dict() for t in self.teachers],
-            'class_groups': [c.to_dict() for c in self.class_groups],
-            'periods': [p.to_dict() for p in self.periods],
-            'timetable': self.timetable
+    if st.button("Lisää tunti"):
+        if välitunti:
+            aine = "Välitunti"
+            opettaja = ""
+            luokka = ""
+        tunti = {
+            "aine": aine,
+            "luokka": luokka,
+            "opettaja": opettaja,
+            "alku": alku,
+            "loppu": loppu,
+            "välitunti": välitunti
         }
+        timetable[päivä].append(tunti)
+        st.success(f"Tunti lisätty {päivä}lle")
 
-    @staticmethod
-    def from_dict(d):
-        p = ScheduleProject()
-        p.teachers = [Teacher.from_dict(x) for x in d.get('teachers', [])]
-        p.class_groups = [ClassGroup.from_dict(x) for x in d.get('class_groups', [])]
-        p.periods = [Period.from_dict(x) for x in d.get('periods', [])]
-        p.timetable = d.get('timetable', {})
-        return p
+def nayta_lukujärjestys(timetable):
+    st.header("Viikon lukujärjestys")
+    for päivä, tunnit in timetable.items():
+        st.subheader(päivä)
+        if not tunnit:
+            st.write("Ei tunteja lisättynä.")
+        else:
+            for t in sorted(tunnit, key=lambda x: x['alku']):
+                aika = f"{t['alku'].strftime('%H:%M')} - {t['loppu'].strftime('%H:%M')}"
+                if t["välitunti"]:
+                    st.write(f"{aika} - Välitunti")
+                else:
+                    st.write(f"{aika} - {t['aine']} (Luokka {t['luokka']}, Opettaja: {t['opettaja']})")
 
-# --------------------- Streamlit UI ---------------------
-st.set_page_config(page_title="School Schedule Maker", layout="wide")
+def app():
+    luo_tietokanta()
 
-if "project" not in st.session_state:
-    proj = ScheduleProject()
-    proj.periods = [
-        Period('P1', '08:00', '08:45'),
-        Period('P2', '08:50', '09:35'),
-        Period('P3', '09:50', '10:35'),
-        Period('Break', '10:35', '10:50', is_break=True),
-        Period('P4', '10:50', '11:35'),
-        Period('P5', '11:40', '12:25'),
-    ]
-    st.session_state.project = proj
+    if 'kirjautunut' not in st.session_state:
+        st.session_state['kirjautunut'] = False
 
-if "days" not in st.session_state:
-    st.session_state.days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]
+    if not st.session_state['kirjautunut']:
+        kirjautuminen()
+        return
 
-proj: ScheduleProject = st.session_state.project
+    if 'timetable' not in st.session_state:
+        st.session_state['timetable'] = DEFAULT_TIMETABLE.copy()
 
-st.title("📅 School Schedule Maker")
+    st.sidebar.title(f"Tervetuloa, {st.session_state['käyttäjä']}!")
+    valinta = st.sidebar.radio("Valitse toiminto", ["Näytä lukujärjestys", "Lisää tunti", "Kirjaudu ulos"])
 
-# ---- Sidebar management ----
-st.sidebar.header("Manage Data")
+    if valinta == "Näytä lukujärjestys":
+        nayta_lukujärjestys(st.session_state['timetable'])
+    elif valinta == "Lisää tunti":
+        tuntien_lisays(st.session_state['timetable'])
+    elif valinta == "Kirjaudu ulos":
+        st.session_state['kirjautunut'] = False
+        st.experimental_rerun()
 
-with st.sidebar.expander("Days of Week"):
-    new_day = st.text_input("Add Day", key="new_day")
-    if st.button("Add Day"):
-        if new_day.strip():
-            st.session_state.days.append(new_day.strip())
-            st.rerun()
-    for i, day in enumerate(st.session_state.days):
-        cols = st.columns([3,1])
-        cols[0].write(day)
-        if cols[1].button("❌", key=f"del_day_{i}"):
-            st.session_state.days.pop(i)
-            st.rerun()
-
-with st.sidebar.expander("Teachers"):
-    t_name = st.text_input("Add Teacher Name")
-    t_notes = st.text_input("Notes")
-    if st.button("Add Teacher"):
-        if t_name:
-            proj.teachers.append(Teacher(t_name.strip(), t_notes.strip()))
-            st.rerun()
-    for i, t in enumerate(proj.teachers):
-        st.write(f"{t.name} ({t.notes})")
-        if st.button(f"Remove Teacher {i}"):
-            proj.teachers.pop(i)
-            st.rerun()
-
-with st.sidebar.expander("Class Groups"):
-    c_name = st.text_input("Add Class Group")
-    if st.button("Add Class"):
-        if c_name:
-            proj.class_groups.append(ClassGroup(c_name.strip()))
-            st.rerun()
-    for i, c in enumerate(proj.class_groups):
-        st.write(c.name)
-        if st.button(f"Remove Class {i}"):
-            proj.class_groups.pop(i)
-            st.rerun()
-
-with st.sidebar.expander("Periods"):
-    p_label = st.text_input("Label", key="p_label")
-    p_start = st.text_input("Start (HH:MM)", key="p_start")
-    p_end = st.text_input("End (HH:MM)", key="p_end")
-    p_break = st.checkbox("Break", key="p_break")
-    if st.button("Add Period"):
-        try:
-            datetime.strptime(p_start, "%H:%M")
-            datetime.strptime(p_end, "%H:%M")
-            proj.periods.append(Period(p_label.strip(), p_start, p_end, p_break))
-            st.rerun()
-        except ValueError:
-            st.error("Invalid time format")
-    for i, p in enumerate(proj.periods):
-        st.write(f"{p.label} {p.start_time}-{p.end_time} {'[BREAK]' if p.is_break else ''}")
-        if st.button(f"Remove Period {i}"):
-            proj.periods.pop(i)
-            st.rerun()
-
-# ---- Schedule Grid ----
-if proj.class_groups and proj.periods:
-    st.subheader("Schedule Grid")
-    for d_idx, day in enumerate(st.session_state.days):
-        st.markdown(f"### {day}")
-        for p_idx, p in enumerate(proj.periods):
-            cols = st.columns(len(proj.class_groups) + 1)
-            cols[0].write(f"**{p.label}**<br>{p.start_time}-{p.end_time}{'<br>BREAK' if p.is_break else ''}", unsafe_allow_html=True)
-            for c_idx, cls in enumerate(proj.class_groups):
-                key = f"{d_idx}|{p_idx}|{c_idx}"
-                existing = proj.timetable.get(key, {})
-                subj = cols[c_idx+1].text_input(f"{cls.name} Subject", value=existing.get('subject', ''), key=f"subj_{key}")
-                teacher = cols[c_idx+1].selectbox(
-                    "Teacher",
-                    options=[""] + [t.name for t in proj.teachers],
-                    index=([""] + [t.name for t in proj.teachers]).index(existing.get('teacher', '')) if existing.get('teacher', '') in [""] + [t.name for t in proj.teachers] else 0,
-                    key=f"teach_{key}"
-                )
-                proj.timetable[key] = {"subject": subj, "teacher": teacher}
-
-# ---- Save / Load / Export ----
-st.subheader("Save / Load / Export")
-save_json = json.dumps(proj.to_dict(), indent=2)
-st.download_button("💾 Save JSON", save_json, file_name="schedule.json", mime="application/json")
-
-uploaded = st.file_uploader("Load JSON Project", type="json")
-if uploaded:
-    proj = ScheduleProject.from_dict(json.load(uploaded))
-    st.session_state.project = proj
-    st.rerun()
-
-if st.button("📤 Export CSV"):
-    rows = []
-    for d_idx, day in enumerate(st.session_state.days):
-        for p_idx, p in enumerate(proj.periods):
-            for c_idx, cls in enumerate(proj.class_groups):
-                key = f"{d_idx}|{p_idx}|{c_idx}"
-                entry = proj.timetable.get(key, {})
-                rows.append([day, p.label, p.start_time, p.end_time, cls.name, entry.get('subject',''), entry.get('teacher','')])
-    df = pd.DataFrame(rows, columns=["Day", "Period", "Start", "End", "Class", "Subject", "Teacher"])
-    csv = df.to_csv(index=False).encode("utf-8")
-    st.download_button("Download CSV", csv, file_name="schedule.csv", mime="text/csv")
+if __name__ == "__main__":
+    app()
